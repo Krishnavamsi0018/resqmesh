@@ -18,6 +18,15 @@ const SORTS = {
   people: { label: 'Most people', fn: (a, b) => b.people - a.people || b.createdAt - a.createdAt },
 };
 
+const resolvedToday = (s) => s.status === 'RESOLVED' && new Date(s.updatedAt ?? s.createdAt).toDateString() === new Date().toDateString();
+
+/** What clicking a top-bar number shows in the list. */
+const STAT_FILTERS = {
+  NEW: { label: 'New, not answered yet', view: 'open', test: (s) => s.status === 'NEW' },
+  IN_PROGRESS: { label: 'In progress', view: 'open', test: (s) => s.status === 'IN_PROGRESS' },
+  RESOLVED_TODAY: { label: 'Resolved today', view: 'closed', test: resolvedToday },
+};
+
 const SHORTCUTS = [
   ['J / ↓', 'Next SOS'],
   ['K / ↑', 'Previous SOS'],
@@ -36,6 +45,7 @@ export default function LiveOps({ operator, onLogout, onSignedOut, theme, onTogg
   const [view, setView] = useState('open');
   const [categories, setCategories] = useState(() => new Set());
   const [query, setQuery] = useState('');
+  const [statFilter, setStatFilter] = useState(null);
   const [sort, setSort] = useState(() => readPref('sort', 'urgent'));
   const [showTest, setShowTest] = useState(() => readPref('showTest', true));
   const [sound, setSound] = useState(() => readPref('sound', true));
@@ -154,13 +164,13 @@ export default function LiveOps({ operator, onLogout, onSignedOut, theme, onTogg
     const open = sos.filter(isOpen);
     const waitingNew = sos.filter((s) => s.status === 'NEW' && s.expiresAt >= now);
     const oldest = waitingNew.reduce((min, s) => Math.min(min, s.createdAt), Infinity);
-    const today = new Date().toDateString();
     return {
       new: sos.filter((s) => s.status === 'NEW').length,
       progress: sos.filter((s) => s.status === 'IN_PROGRESS').length,
       people: open.reduce((sum, s) => sum + s.people, 0),
       longest: oldest === Infinity ? null : now - oldest,
-      resolved: sos.filter((s) => s.status === 'RESOLVED' && new Date(s.updatedAt ?? s.createdAt).toDateString() === today).length,
+      resolved: sos.filter(resolvedToday).length,
+      oldestId: waitingNew.find((s) => s.createdAt === oldest)?.id ?? null,
     };
   }, [sos, now]);
 
@@ -180,11 +190,12 @@ export default function LiveOps({ operator, onLogout, onSignedOut, theme, onTogg
     const q = query.trim().toLowerCase();
     const list = inView.filter(
       (s) =>
+        (!statFilter || STAT_FILTERS[statFilter].test(s)) &&
         (categories.size === 0 || categories.has(s.category)) &&
         (!q || s.id.toLowerCase().startsWith(q) || s.nodeId.toLowerCase().includes(q) || category(s.category).label.toLowerCase().includes(q)),
     );
     return SORTS[sort].fn ? [...list].sort(SORTS[sort].fn) : list;
-  }, [inView, categories, query, sort]);
+  }, [inView, categories, query, sort, statFilter]);
 
   // Keyboard shortcuts, ignored while typing in a field.
   const shownRef = useRef(shown);
@@ -272,7 +283,30 @@ export default function LiveOps({ operator, onLogout, onSignedOut, theme, onTogg
     if (selectedRef.current) loadDetail(selectedRef.current);
   };
 
-  const filtered = categories.size > 0 || query.trim() !== '';
+  const filtered = categories.size > 0 || query.trim() !== '' || statFilter != null;
+
+  // The top-bar numbers are shortcuts into the list.
+  const showStat = (key) => {
+    setSelectedId(null);
+    if (statFilter === key) {
+      setStatFilter(null);
+      return;
+    }
+    setStatFilter(key);
+    setView(STAT_FILTERS[key].view);
+  };
+  const showPeople = () => {
+    setSelectedId(null);
+    setStatFilter(null);
+    setView('open');
+    changeSort('people');
+  };
+  const showLongest = () => {
+    if (!stats.oldestId) return;
+    setStatFilter(null);
+    setView('open');
+    select(stats.oldestId);
+  };
 
   return (
     <div className="ops">
@@ -285,16 +319,51 @@ export default function LiveOps({ operator, onLogout, onSignedOut, theme, onTogg
           </div>
         </div>
         <div className="stats" aria-label="Summary">
-          <Stat icon="notification_important" value={stats.new} label="New" tone={stats.new > 0 ? 'alert' : 'new'} />
-          <Stat icon="pending_actions" value={stats.progress} label="In progress" tone="progress" />
-          <Stat icon="groups" value={stats.people} label="People waiting" />
+          <Stat
+            icon="notification_important"
+            value={stats.new}
+            label="New"
+            tone={stats.new > 0 ? 'alert' : 'new'}
+            active={statFilter === 'NEW'}
+            onClick={() => showStat('NEW')}
+            hint="Show only new, unanswered SOS"
+          />
+          <Stat
+            icon="pending_actions"
+            value={stats.progress}
+            label="In progress"
+            tone="progress"
+            active={statFilter === 'IN_PROGRESS'}
+            onClick={() => showStat('IN_PROGRESS')}
+            hint="Show only SOS a team is working on"
+          />
+          <Stat
+            icon="groups"
+            value={stats.people}
+            label="People waiting"
+            active={view === 'open' && sort === 'people' && !statFilter && !selectedId}
+            onClick={showPeople}
+            hint="Open SOS, biggest groups first"
+          />
           <Stat
             icon="timer"
             value={stats.longest == null ? '—' : duration(stats.longest)}
             label="Longest wait"
             tone={stats.longest == null ? '' : `wait-${waitLevel(stats.longest)}`}
+            active={selectedId != null && selectedId === stats.oldestId}
+            onClick={showLongest}
+            disabled={!stats.oldestId}
+            hint="Open the SOS that has waited longest"
           />
-          <Stat icon="task_alt" value={stats.resolved} label="Resolved today" tone="done" />
+          <Stat
+            icon="task_alt"
+            value={stats.resolved}
+            label="Resolved today"
+            tone="done"
+            active={statFilter === 'RESOLVED_TODAY'}
+            onClick={() => showStat('RESOLVED_TODAY')}
+            hint="Show SOS resolved today"
+          />
         </div>
         <div className="topbar-right">
           <span className={`live live-${live}`} title={live === 'live' ? 'Receiving updates as they happen' : 'Connection lost, reconnecting'}>
@@ -350,7 +419,16 @@ export default function LiveOps({ operator, onLogout, onSignedOut, theme, onTogg
                 </div>
                 <div className="segmented" role="tablist" aria-label="Which SOS">
                   {Object.entries(VIEWS).map(([key, v]) => (
-                    <button key={key} role="tab" aria-selected={view === key} className={view === key ? 'on' : ''} onClick={() => setView(key)}>
+                    <button
+                      key={key}
+                      role="tab"
+                      aria-selected={view === key}
+                      className={view === key ? 'on' : ''}
+                      onClick={() => {
+                        setView(key);
+                        setStatFilter(null);
+                      }}
+                    >
                       {v.label}
                       <span className="seg-count">{sos.filter(v.test).length}</span>
                     </button>
@@ -392,12 +470,16 @@ export default function LiveOps({ operator, onLogout, onSignedOut, theme, onTogg
                 </div>
                 {filtered && (
                   <div className="filter-note small muted">
-                    Showing {shown.length} of {inView.length}
+                    <span>
+                      {statFilter && <span className="filter-tag">{STAT_FILTERS[statFilter].label}</span>}
+                      Showing {shown.length} of {inView.length}
+                    </span>
                     <button
                       className="link-btn"
                       onClick={() => {
                         setQuery('');
                         setCategories(new Set());
+                        setStatFilter(null);
                       }}
                     >
                       Clear filters
@@ -446,15 +528,22 @@ export default function LiveOps({ operator, onLogout, onSignedOut, theme, onTogg
   );
 }
 
-function Stat({ icon, value, label, tone }) {
+function Stat({ icon, value, label, tone, active, onClick, disabled, hint }) {
   return (
-    <div className={`stat-card ${tone ? `stat-${tone}` : ''}`}>
+    <button
+      type="button"
+      className={`stat-card ${tone ? `stat-${tone}` : ''} ${active ? 'is-active' : ''}`}
+      onClick={onClick}
+      disabled={disabled}
+      aria-pressed={active}
+      title={hint}
+    >
       <span className="material-symbols-outlined stat-icon" aria-hidden="true">{icon}</span>
-      <div>
-        <div className="stat-num">{value}</div>
-        <div className="stat-lbl">{label}</div>
-      </div>
-    </div>
+      <span className="stat-text">
+        <span className="stat-num">{value}</span>
+        <span className="stat-lbl">{label}</span>
+      </span>
+    </button>
   );
 }
 
