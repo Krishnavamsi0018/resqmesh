@@ -1,24 +1,33 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api } from './api.js';
 import {
   ago,
   CANCEL_REASONS,
   category,
   dateTime,
+  distanceM,
+  duration,
+  fieldTeamText,
+  formatDistance,
   isOpen,
+  LOW_BATTERY,
   LANGUAGES,
   OPERATOR_STATUSES,
   REPLY_CODES,
   REPLY_TEMPLATES,
   STATUSES,
   timeOfDay,
+  waitLevel,
 } from './labels.js';
+
+const NEARBY_M = 1000;
 
 const MAX_MESSAGE = 160; // Protocol.MAX_ACK_MESSAGE_LENGTH
 const MAX_UNIT = 60; // Protocol.MAX_UNIT_NAME_LENGTH
 
 /** W3: everything about one SOS, its path to the server, and the reply that goes back to the sender. */
-export default function SosDetail({ id, sos, now, operator, onBack, onChanged, onError }) {
+export default function SosDetail({ id, sos, all = [], now, operator, onBack, onSelect, onChanged, onError }) {
+  const nearby = useNearby(sos, all);
   if (!sos || sos.id !== id) {
     return (
       <div className="detail">
@@ -32,6 +41,8 @@ export default function SosDetail({ id, sos, now, operator, onBack, onChanged, o
   const status = STATUSES[sos.status] ?? { label: sos.status, tone: 'closed' };
   const expired = sos.expiresAt < now;
   const replies = sos.acks.filter((a) => a.kind === 'RESPONDER');
+  const waiting = sos.status === 'NEW' && !expired ? now - sos.createdAt : null;
+  const lowBattery = isOpen(sos) && sos.battery != null && sos.battery < LOW_BATTERY;
 
   return (
     <div className="detail">
@@ -58,6 +69,35 @@ export default function SosDetail({ id, sos, now, operator, onBack, onChanged, o
             </span>
           </div>
         </div>
+      </div>
+
+      {waiting != null && (
+        <div className={`callout callout-wait wait-${waitLevel(waiting)}`}>
+          <span className="material-symbols-outlined" aria-hidden="true">timer</span>
+          <div>
+            <strong>Waiting {duration(waiting)} for a first answer</strong>
+            <div className="small">Send a reply or mark it In progress so the sender knows help is coming.</div>
+          </div>
+        </div>
+      )}
+
+      {lowBattery && (
+        <div className="callout callout-warn">
+          <span className="material-symbols-outlined" aria-hidden="true">battery_alert</span>
+          <div>
+            <strong>Battery {sos.battery}% when sent</strong>
+            <div className="small">The phone may switch off soon. Reply quickly and pass the location to the field team.</div>
+          </div>
+        </div>
+      )}
+
+      <div className="quick-actions">
+        <CopyButton text={fieldTeamText(sos)} />
+        {sos.lat != null && (
+          <a className="btn" href={`https://www.google.com/maps/dir/?api=1&destination=${sos.lat},${sos.lon}`} target="_blank" rel="noreferrer">
+            <span className="material-symbols-outlined" aria-hidden="true">directions</span> Directions
+          </a>
+        )}
       </div>
 
       {sos.status === 'CANCELLED' && (
@@ -91,10 +131,6 @@ export default function SosDetail({ id, sos, now, operator, onBack, onChanged, o
                 <a href={`https://www.google.com/maps/search/?api=1&query=${sos.lat},${sos.lon}`} target="_blank" rel="noreferrer">
                   Open in Google Maps
                 </a>
-                {' · '}
-                <a href={`https://www.google.com/maps/dir/?api=1&destination=${sos.lat},${sos.lon}`} target="_blank" rel="noreferrer">
-                  Directions
-                </a>
               </div>
             </>
           )}
@@ -127,11 +163,68 @@ export default function SosDetail({ id, sos, now, operator, onBack, onChanged, o
 
       <StatusButtons sos={sos} onChanged={onChanged} onError={onError} />
 
+      {nearby.length > 0 && (
+        <section>
+          <h3>Open SOS within 1 km</h3>
+          <p className="muted small nearby-hint">One team may be able to reach these together.</p>
+          <ul className="nearby">
+            {nearby.map(({ s, d }) => {
+              const nc = category(s.category);
+              return (
+                <li key={s.id}>
+                  <button className="nearby-row" onClick={() => onSelect(s.id)}>
+                    <span className="cat-badge cat-badge-small" style={{ background: nc.color }} aria-hidden="true">
+                      <span className="material-symbols-outlined" aria-hidden="true">{nc.icon}</span>
+                    </span>
+                    <span className="nearby-main">
+                      {nc.label} · {s.people === 1 ? '1 person' : `${s.people} people`}
+                      <span className="muted small"> {ago(s.createdAt, now)}</span>
+                    </span>
+                    <span className="mono small">{formatDistance(d)}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
       <section>
         <h3>What happened</h3>
         <Timeline sos={sos} />
       </section>
     </div>
+  );
+}
+
+function useNearby(sos, all) {
+  return useMemo(() => {
+    if (!sos || sos.lat == null) return [];
+    return all
+      .filter((s) => s.id !== sos.id && isOpen(s) && s.lat != null)
+      .map((s) => ({ s, d: distanceM(sos, s) }))
+      .filter(({ d }) => d <= NEARBY_M)
+      .sort((a, b) => a.d - b.d)
+      .slice(0, 5);
+  }, [sos, all]);
+}
+
+function CopyButton({ text }) {
+  const [copied, setCopied] = useState(false);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      window.prompt('Copy this for the field team:', text);
+    }
+  }
+  return (
+    <button className="btn btn-strong" onClick={copy} title="Copy the location and details, ready to paste into WhatsApp or SMS">
+      <span className="material-symbols-outlined" aria-hidden="true">{copied ? 'check' : 'content_copy'}</span>
+      {copied ? 'Copied' : 'Copy for field team'}
+    </button>
   );
 }
 
@@ -207,7 +300,7 @@ function ReplyForm({ sos, operator, hasReplied, onSent, onError }) {
       </fieldset>
       <label>
         Message <span className="muted small">(optional, shown as typed)</span>
-        <textarea rows={2} maxLength={MAX_MESSAGE} value={msg} onChange={(e) => setMsg(e.target.value)} placeholder="Boat in 20 minutes" />
+        <textarea id="reply-message" rows={2} maxLength={MAX_MESSAGE} value={msg} onChange={(e) => setMsg(e.target.value)} placeholder="Boat in 20 minutes" />
         <span className="counter muted small">
           {msg.length}/{MAX_MESSAGE}
         </span>

@@ -203,7 +203,8 @@ const DASHBOARD_CSP = [
   // Leaflet positions tiles and pins with inline styles.
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src https://fonts.gstatic.com",
-  "img-src 'self' data: https://tile.openstreetmap.org",
+  // Map tiles: OpenStreetMap streets and Esri World Imagery for the satellite view.
+  "img-src 'self' data: https://tile.openstreetmap.org https://server.arcgisonline.com",
   "connect-src 'self'",
   "frame-ancestors 'none'",
   "base-uri 'none'",

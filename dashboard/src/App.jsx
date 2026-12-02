@@ -8,6 +8,7 @@ import Results from './Results.jsx';
 export default function App() {
   const [operator, setOperator] = useState(undefined); // undefined: still checking the session
   const [page, setPage] = useState(() => location.hash);
+  const theme = useTheme();
 
   useEffect(() => {
     api.me().then(setOperator, () => setOperator(null));
@@ -25,8 +26,43 @@ export default function App() {
   return (
     <LiveOps
       operator={operator}
+      theme={theme.value}
+      onToggleTheme={theme.toggle}
       onSignedOut={() => setOperator(null)}
       onLogout={() => api.logout().finally(() => setOperator(null))}
     />
   );
+}
+
+/** Light or dark: the operator's choice if they made one, else the system setting. */
+function useTheme() {
+  const [media] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)'));
+  const [chosen, setChosen] = useState(() => {
+    try {
+      return localStorage.getItem('resqmesh.theme');
+    } catch {
+      return null;
+    }
+  });
+  const [system, setSystem] = useState(() => (media?.matches ? 'dark' : 'light'));
+  useEffect(() => {
+    if (!media) return;
+    const onChange = (e) => setSystem(e.matches ? 'dark' : 'light');
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, [media]);
+  const value = chosen === 'light' || chosen === 'dark' ? chosen : system;
+  useEffect(() => {
+    document.documentElement.dataset.theme = value;
+  }, [value]);
+  const toggle = () => {
+    const next = value === 'dark' ? 'light' : 'dark';
+    setChosen(next);
+    try {
+      localStorage.setItem('resqmesh.theme', next);
+    } catch {
+      // private window
+    }
+  };
+  return { value, toggle };
 }

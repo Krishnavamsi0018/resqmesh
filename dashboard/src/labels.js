@@ -68,3 +68,59 @@ export function ago(ms, now = Date.now()) {
 }
 
 export const shortId = (id) => id.slice(0, 6);
+
+/** How long a NEW SOS has waited for a first answer: ok under 5 min, warn under 15, late after. */
+export function waitLevel(ms) {
+  const min = ms / 60_000;
+  return min < 5 ? 'ok' : min < 15 ? 'warn' : 'late';
+}
+
+/** Short "12 min" / "1 h 5 min" for a duration. */
+export function duration(ms) {
+  const m = Math.max(0, Math.floor(ms / 60_000));
+  if (m < 1) return '<1 min';
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+/** Great-circle distance in metres. */
+export function distanceM(a, b) {
+  const R = 6_371_000;
+  const rad = (d) => (d * Math.PI) / 180;
+  const dLat = rad(b.lat - a.lat);
+  const dLon = rad(b.lon - a.lon);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+export const formatDistance = (m) => (m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1)} km`);
+
+export const LOW_BATTERY = 20;
+
+/** Plain text a dispatcher can paste into WhatsApp or SMS for a field team. */
+export function fieldTeamText(sos) {
+  const c = category(sos.category);
+  const lines = [
+    `SOS ${c.label.toUpperCase()}: ${sos.people === 1 ? '1 person' : `${sos.people} people`}`,
+    sos.lat != null
+      ? `Location: ${sos.lat.toFixed(5)}, ${sos.lon.toFixed(5)}${sos.accuracyM != null ? ` (±${sos.accuracyM} m)` : ''}\nhttps://maps.google.com/?q=${sos.lat},${sos.lon}`
+      : 'Location: not available',
+    `Sent: ${dateTime(sos.createdAt)}`,
+    `Phone battery: ${sos.battery != null ? `${sos.battery}%` : 'unknown'} · Language: ${LANGUAGES[sos.lang] ?? sos.lang}`,
+    sos.note ? `Note: ${sos.note}` : null,
+    `ResQMesh ID ${shortId(sos.id)} · phone ${sos.nodeId}`,
+  ];
+  return lines.filter(Boolean).join('\n');
+}
+
+/** The SOS shown in the list, as a CSV file for reports. */
+export function toCsv(rows) {
+  const head = ['id', 'sent', 'category', 'people', 'status', 'lat', 'lon', 'accuracy_m', 'battery', 'language', 'phone', 'gateways', 'min_hops', 'sms', 'test'];
+  const esc = (v) => (v == null ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+  const body = rows.map((s) =>
+    [s.id, new Date(s.createdAt).toISOString(), s.category, s.people, s.status, s.lat, s.lon, s.accuracyM, s.battery, s.lang, s.nodeId, s.gateways, s.minHops, s.smsEscalated ? 'yes' : 'no', s.isTest ? 'yes' : 'no']
+      .map(esc)
+      .join(','),
+  );
+  return [head.join(','), ...body].join('\n');
+}
